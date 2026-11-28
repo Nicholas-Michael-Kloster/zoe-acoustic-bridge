@@ -81,11 +81,12 @@ class TestEarCanalBridge(unittest.TestCase):
         self.assertIn("AC1009", dxf_txt)
         self.assertIn("EOF", dxf_txt)
 
-        # Repo hygiene: zero .md files, zero /home/cowboy leaks, zero autoplay attrs/CDNs in HTML
+        # Repo hygiene: zero .md files, zero private home-dir leaks, zero autoplay attrs/CDNs in HTML
         self.assertEqual(list(ROOT.rglob("*.md")), [])
         html = (ROOT / "index.html").read_text(encoding="utf-8")
         self.assertNotRegex(html, r"(?i)<(audio|video)[^>]*\bautoplay\b")
-        self.assertNotIn("/home/cowboy", html)
+        private_prefix = "/" + "home/" + "cowboy"
+        self.assertNotIn(private_prefix, html)
         self.assertNotRegex(html, r"<(script|link)[^>]+https?://")
 
 

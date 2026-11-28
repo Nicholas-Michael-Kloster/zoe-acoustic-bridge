@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Build the easily-formed 'Not-An-Ear' Acoustic Waveguide & Co-Axial Vision Shell CAD Kit.
 
-Outputs inside /home/cowboy/zoe-acoustic-bridge/cad/:
+Outputs inside cad/:
   - zoe_acoustic_horn.scad   (parametric OpenSCAD source — simple smooth formable shell)
   - zoe_acoustic_horn.stl    (watertight binary STL: 0 open, 0 non-manifold, 0 deg, +vol)
   - zoe_acoustic_horn.dxf    (AutoCAD R12 multi-view orthographic + cross-section drawing)
