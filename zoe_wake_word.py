@@ -55,7 +55,7 @@ FRAME_BYTES = FRAME_SAMPLES * 2  # 16-bit mono PCM
 
 _PUNCT_RE = re.compile(r"[^a-z0-9\s]+")
 _WAKE_PATTERNS = (
-    re.compile(r"\b(hi|hey|hello|yo|ok|okay)\s+(zoe|zoey|zoe\s*y|zowi|zoie)\b.*\b(nick|nik|nicholas|nic)\b"),
+    re.compile(r"\b(hi|hey|hello|yo|ok|okay)\s+(zoe|zoey|zoe\s*y|zowi|zoie)\b"),
     re.compile(r"\b(zoe|zoey)\b.*\b(it\s*s|its|this\s+is)\s+(nick|nik|nicholas|nic)\b"),
     re.compile(r"\bwake\s+up\s+(zoe|zoey)\b"),
 )
@@ -264,6 +264,7 @@ class ZoeWakeDaemon:
         self.running = True
         self.noise_floor = 0.022
         self.rec_proc: subprocess.Popen[bytes] | None = None
+        self._recent_standby: list[tuple[float, str]] = []
 
     def _write_state(self, **extra: Any) -> None:
         payload = {
@@ -363,8 +364,13 @@ class ZoeWakeDaemon:
         print(f"[heard ({self.mode})] {transcript}", flush=True)
 
         if self.mode == "STANDBY":
-            if is_wake_phrase(transcript):
+            now = time.time()
+            self._recent_standby = [(ts, t) for (ts, t) in self._recent_standby if now - ts <= 8.0]
+            self._recent_standby.append((now, transcript))
+            combined = " ".join(t for _, t in self._recent_standby)
+            if is_wake_phrase(transcript) or is_wake_phrase(combined):
                 print("[wake] WAKE PHRASE MATCHED -> ACTIVATING ZOE COMPUTER STACK!", flush=True)
+                self._recent_standby.clear()
                 self._close_mic_stream()
                 play_chime(rising=True)
                 self.mode = "HANDS_FREE"
@@ -372,8 +378,7 @@ class ZoeWakeDaemon:
                 stack = activate_zoe_computer_stack()
                 notify_desktop("Zoe Is Awake!", "Hands-free 0-token voice active — talk anytime (say 'bye Zoe' for standby).")
                 self._write_state(event="woke_up", stack=stack)
-                # Strip the wake greeting if Nick kept talking right after "Hi Zoe, it's Nick, ..."
-                self._speak_turn(transcript, pcm_bytes=pcm_bytes)
+                self._speak_turn(combined, pcm_bytes=pcm_bytes)
         else:
             self.last_active_ts = time.time()
             if is_sleep_phrase(transcript):

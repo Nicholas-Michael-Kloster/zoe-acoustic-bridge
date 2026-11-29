@@ -21,6 +21,8 @@ class TestEarCanalBridge(unittest.TestCase):
         for ok_phrase in (
             "Hi Zoe, it's Nick",
             "hi zoe its nick",
+            "Hello Zoe",
+            "Hi Zoe",
             "Hey Zoey, it's Nick!",
             "Hello Zoe this is Nicholas",
             "Hi Zoe, it's Nick, can we listen to whales?",
