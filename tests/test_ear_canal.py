@@ -13,9 +13,24 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 import ear_canal as ec  # noqa: E402
+import zoe_wake_word as zww  # noqa: E402
 
 
 class TestEarCanalBridge(unittest.TestCase):
+    def test_wake_and_sleep_phrase_detection(self) -> None:
+        for ok_phrase in (
+            "Hi Zoe, it's Nick",
+            "hi zoe its nick",
+            "Hey Zoey, it's Nick!",
+            "Hello Zoe this is Nicholas",
+            "Hi Zoe, it's Nick, can we listen to whales?",
+        ):
+            self.assertTrue(zww.is_wake_phrase(ok_phrase), f"Missed wake phrase: {ok_phrase}")
+        for non_wake in ("Hi there friend", "The weather is nice today", "Zoe built a CAD model"):
+            self.assertFalse(zww.is_wake_phrase(non_wake), f"False wake trigger: {non_wake}")
+        for sleep_p in ("Bye Zoe", "goodbye zoey", "Zoe, go to sleep", "standby zoe"):
+            self.assertTrue(zww.is_sleep_phrase(sleep_p), f"Missed sleep phrase: {sleep_p}")
+
     def test_pure_stdlib_and_safety_flags(self) -> None:
         res = ec.ear_canal_transduce()
         for key in ("medical_device_cleared", "neural_implant_interface_cleared", "clinical_action_authorized", "cure_claim", "sentience_claimed", "executed"):

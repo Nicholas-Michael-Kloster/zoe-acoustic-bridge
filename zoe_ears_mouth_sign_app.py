@@ -150,9 +150,11 @@ class ZoeEarsMouthSignApp:
         self.active_atau = 0
         self.active_jaw = 0.12
         self.active_lip = 0.25
+        self._last_wake_seq = -1
 
         self._build_ui()
         self._poll_bridge_status()
+        self._poll_wake_daemon()
         self._animate()
 
     def _build_ui(self) -> None:
@@ -346,6 +348,31 @@ class ZoeEarsMouthSignApp:
             self.chat_log.see(tk.END)
             self.chat_log.configure(state=tk.DISABLED)
         self.root.after(0, _do)
+
+    def _poll_wake_daemon(self) -> None:
+        """Mirror hands-free wake-word turns from /tmp/zoe_wake_state.json into the native UI."""
+        st_path = Path("/tmp/zoe_wake_state.json")
+        if st_path.is_file():
+            try:
+                st = json.loads(st_path.read_text(encoding="utf-8"))
+                mode = st.get("mode", "STANDBY")
+                if mode == "HANDS_FREE":
+                    self.lbl_status.configure(text="HANDS-FREE AWAKE · TALK ANYTIME (0 TOKENS)", fg=EMERALD)
+                elif st.get("wake_phrase"):
+                    self.lbl_status.configure(text="WAKE ARMED: SAY \"HI ZOE, IT'S NICK\" (0 TOKENS)", fg=GOLD)
+                self.is_speaking = bool(st.get("speaking", self.is_speaking))
+                seq = int(st.get("turn_seq", 0))
+                if seq > self._last_wake_seq and self._last_wake_seq != -1:
+                    if st.get("bands24"):
+                        self.bands24 = list(st["bands24"])
+                    if st.get("user_text"):
+                        self._append_log("You (Hands-Free)", str(st["user_text"]), "user")
+                    if st.get("zoe_reply"):
+                        self._append_log("Zoe (Hands-Free · 0 tokens)", str(st["zoe_reply"]), "zoe")
+                self._last_wake_seq = seq
+            except Exception:
+                pass
+        self.root.after(400, self._poll_wake_daemon)
 
     def _poll_bridge_status(self) -> None:
         def _worker() -> None:
