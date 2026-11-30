@@ -125,10 +125,16 @@ def _play_wav_file(wav_path: Path) -> None:
 class ZoeEarsMouthSignApp:
     def __init__(self, root: tk.Tk) -> None:
         self.root = root
-        self.root.title("Zoe Ears + Mouth + Sign Language — Native 0-Token Voice & Cross-Modal Studio")
-        self.root.geometry("1220x780")
+        self.root.title("Frontier Zoe — Ears + Mouth + Sign Language Native Studio")
+        self.root.geometry("1220x780+120+80")
         self.root.minsize(1020, 680)
         self.root.configure(bg=BG)
+        try:
+            self.root.lift()
+            self.root.attributes("-topmost", True)
+            self.root.after(900, lambda: self.root.attributes("-topmost", False))
+        except Exception:
+            pass
 
         self.tmp_dir = Path(tempfile.mkdtemp(prefix="zoe_ems_app_"))
         self.is_recording = False
@@ -143,7 +149,7 @@ class ZoeEarsMouthSignApp:
         self.brow_raise = tk.DoubleVar(value=0.30)
         self.gaze_lock = tk.DoubleVar(value=0.90)
         self.voice_var = tk.StringVar(value="zoe")
-        self.gear_var = tk.StringVar(value="gear2")
+        self.gear_var = tk.StringVar(value=os.environ.get("ZOE_DEFAULT_GEAR", "frontier"))
         self.active_viseme = "REST"
         self.active_style = "READY_LISTENING"
         self.active_gloss = "NONE"
@@ -209,7 +215,7 @@ class ZoeEarsMouthSignApp:
         ).pack(side=tk.RIGHT, padx=2)
         tk.Label(pbar, text="Mind:", bg=BG, fg=MUTED, font=("DejaVu Sans Mono", 9)).pack(side=tk.RIGHT, padx=(8, 4))
         ttk.Combobox(
-            pbar, textvariable=self.gear_var, values=["gear2", "gear1"], width=7, state="readonly",
+            pbar, textvariable=self.gear_var, values=["frontier", "gear2", "gear1"], width=9, state="readonly",
         ).pack(side=tk.RIGHT, padx=2)
 
         # Main Split Body
@@ -378,10 +384,11 @@ class ZoeEarsMouthSignApp:
         def _worker() -> None:
             try:
                 st = _http_json(f"{BRIDGE_URL}/api/status", timeout=2.5)
-                ok = st.get("ok") and st.get("local_llm_online")
+                ok = st.get("ok") and (st.get("local_llm_online") or st.get("frontier_online"))
+                f_tag = f"Frontier:{st.get('frontier_model','gemini-4')}" if st.get("frontier_online") else "ELIZA+Qwen"
                 txt = (
-                    f"ONLINE · 0 CLOUD TOKENS · Whisper:{st.get('whisper_model','base.en')} · ELIZA+Qwen+Kokoro"
-                    if ok else "PARTIAL · Check local voice bridge :8767"
+                    f"ONLINE · {f_tag} · Whisper:{st.get('whisper_model','base.en')} · Kokoro"
+                    if ok else "PARTIAL · Check voice bridge :8767"
                 )
                 col = EMERALD if ok else GOLD
             except Exception:
@@ -547,9 +554,11 @@ class ZoeEarsMouthSignApp:
                 )
                 reply = str(resp.get("reply", "")).strip() or "I heard you!"
                 mode = resp.get("mode", "local")
+                gear_used = resp.get("gear_used", self.gear_var.get())
+                tok_badge = "Frontier Cloud" if gear_used == "frontier" else "0 tokens"
                 t_info = resp.get("timing") or {}
                 self._append_log(
-                    f"Zoe ({mode} · 0 tokens · {t_info.get('think_s', '?')}s)",
+                    f"Zoe ({mode} · {tok_badge} · {t_info.get('think_s', '?')}s)",
                     reply,
                     "zoe",
                 )
