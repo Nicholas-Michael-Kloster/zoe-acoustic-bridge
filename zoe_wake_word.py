@@ -7,7 +7,8 @@ Listens 100% locally via PipeWire (`pw-record` / `arecord`, never leaves loopbac
   - On Wake:
       1. Plays a crisp 2-tone chime through local speakers.
       2. Ensures all local 0-token Zoe services are running (:8080 Qwen, :8765 ELIZA,
-         :8766 Kokoro Voice, :8767 Whisper Bridge, :8774 Rome Desktop).
+         :8766 Kokoro Voice, :8767 Whisper Bridge, :8768 Clara, :8769 Video Call,
+         :8774 Rome Desktop).
       3. Launches the native Zoe Ears + Mouth + Sign Language desktop window if closed.
       4. Greets Nick out loud in Zoe's local Kokoro voice and switches into continuous
          Hands-Free Conversation Mode (muting mic during playback to prevent self-echo).
@@ -36,7 +37,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from typing import Any
+from typing import Any, Sequence
 from urllib import request as urlrequest
 import wave
 
@@ -110,6 +111,25 @@ def _http_ok(url: str, timeout: float = 1.5) -> bool:
             return resp.status < 500
     except Exception:
         return False
+
+
+def _wait_http_ok(
+    url: str,
+    *,
+    attempts: int = 25,
+    delay_s: float = 0.4,
+    timeout: float = 1.5,
+) -> bool:
+    """Bounded readiness polling for a local loopback HTTP endpoint."""
+    total_attempts = max(1, int(attempts))
+    sleep_s = max(0.0, float(delay_s))
+    req_timeout = max(0.05, float(timeout))
+    for idx in range(total_attempts):
+        if _http_ok(url, timeout=req_timeout):
+            return True
+        if idx + 1 < total_attempts:
+            time.sleep(sleep_s)
+    return False
 
 
 def _http_json(url: str, payload: dict[str, Any] | None = None, timeout: float = 60.0) -> dict[str, Any]:
@@ -247,11 +267,39 @@ def _proc_running(substr: str) -> bool:
         return False
 
 
-def activate_zoe_computer_stack() -> dict[str, bool]:
-    """Ensure all 0-token local Zoe services + native Ears-Mouth-Sign desktop studio are live."""
+SUPERVISED_SERVICE_KEYS: frozenset[str] = frozenset(
+    {
+        "llm_8080",
+        "eliza_8765",
+        "voice_8766",
+        "bridge_8767",
+        "clara_8768",
+        "video_8769",
+        "rome_8774",
+    }
+)
+
+
+def activate_zoe_computer_stack(
+    launch_gui: bool = True,
+    services: Sequence[str] | None = None,
+) -> dict[str, bool]:
+    """Ensure all 0-token local Zoe services (and optionally native GUI) are live."""
+    wanted: set[str] | None = None
+    if services is not None:
+        if isinstance(services, (str, bytes)):
+            raise ValueError("services must be a sequence of service keys, not str/bytes")
+        wanted = set(services)
+        unknown = wanted - SUPERVISED_SERVICE_KEYS
+        if unknown:
+            raise ValueError(f"Unknown supervised service key(s): {sorted(unknown)}")
+
     home = Path.home()
     env = _gui_env()
     status: dict[str, bool] = {}
+
+    def _want(key: str) -> bool:
+        return wanted is None or key in wanted
 
     sec_py = home / "security-tools" / "bin" / "python3"
     sec_zoe = home / "security-tools" / "bin" / "zoe"
@@ -259,54 +307,123 @@ def activate_zoe_computer_stack() -> dict[str, bool]:
     voice_cli = home / "zoe-voice" / ".venv" / "bin" / "zoe-voice"
 
     # 1. Local Qwen LLM (:8080)
-    if not _http_ok("http://127.0.0.1:8080/v1/models"):
-        srv = home / "zoe-voice" / "zoe_local_llm_server.py"
-        if sec_py.is_file() and srv.is_file():
-            subprocess.Popen([str(sec_py), str(srv), "--host", "127.0.0.1", "--port", "8080"],
-                             env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
-    status["llm_8080"] = _http_ok("http://127.0.0.1:8080/v1/models", timeout=2.0)
+    if _want("llm_8080"):
+        if not _http_ok("http://127.0.0.1:8080/v1/models"):
+            srv = home / "zoe-voice" / "zoe_local_llm_server.py"
+            if sec_py.is_file() and srv.is_file():
+                subprocess.Popen(
+                    [str(sec_py), str(srv), "--host", "127.0.0.1", "--port", "8080"],
+                    env=env,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    start_new_session=True,
+                )
+        status["llm_8080"] = _http_ok("http://127.0.0.1:8080/v1/models", timeout=2.0)
 
     # 2. Zoe-ELIZA x GEM Gear 2 (:8765)
-    if not _http_ok("http://127.0.0.1:8765/api/status"):
-        if sec_zoe.is_file():
-            subprocess.Popen([str(sec_zoe), "eliza", "serve", "--host", "127.0.0.1", "--port", "8765", "--no-open"],
-                             env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
-    status["eliza_8765"] = _http_ok("http://127.0.0.1:8765/api/status", timeout=2.0)
+    if _want("eliza_8765"):
+        if not _http_ok("http://127.0.0.1:8765/api/status"):
+            if sec_zoe.is_file():
+                subprocess.Popen(
+                    [str(sec_zoe), "eliza", "serve", "--host", "127.0.0.1", "--port", "8765", "--no-open"],
+                    env=env,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    start_new_session=True,
+                )
+        status["eliza_8765"] = _http_ok("http://127.0.0.1:8765/api/status", timeout=2.0)
 
     # 3. Zoe-Voice Kokoro Studio (:8766)
-    if not _http_ok("http://127.0.0.1:8766/api/status"):
-        if voice_cli.is_file():
-            subprocess.Popen([str(voice_cli), "studio", "--host", "127.0.0.1", "--port", "8766", "--no-browser"],
-                             env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
-    status["voice_8766"] = _http_ok("http://127.0.0.1:8766/api/status", timeout=2.0)
+    if _want("voice_8766"):
+        if not _http_ok("http://127.0.0.1:8766/api/status"):
+            if voice_cli.is_file():
+                subprocess.Popen(
+                    [str(voice_cli), "studio", "--host", "127.0.0.1", "--port", "8766", "--no-browser"],
+                    env=env,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    start_new_session=True,
+                )
+        status["voice_8766"] = _http_ok("http://127.0.0.1:8766/api/status", timeout=2.0)
 
     # 4. Talk with Zoe Whisper Bridge (:8767)
-    if not _http_ok("http://127.0.0.1:8767/api/status"):
-        bridge = home / "zoe-voice" / "zoe_talk_bridge.py"
-        if voice_py.is_file() and bridge.is_file():
-            subprocess.Popen([str(voice_py), str(bridge), "--host", "127.0.0.1", "--port", "8767", "--whisper", "base.en"],
-                             env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
-            for _ in range(25):
-                if _http_ok("http://127.0.0.1:8767/api/status", timeout=1.0):
-                    break
-                time.sleep(0.4)
-    status["bridge_8767"] = _http_ok("http://127.0.0.1:8767/api/status", timeout=2.0)
+    if _want("bridge_8767"):
+        bridge_url = "http://127.0.0.1:8767/api/status"
+        if not _http_ok(bridge_url):
+            bridge = home / "zoe-voice" / "zoe_talk_bridge.py"
+            if voice_py.is_file() and bridge.is_file():
+                subprocess.Popen(
+                    [str(voice_py), str(bridge), "--host", "127.0.0.1", "--port", "8767", "--whisper", "base.en"],
+                    env=env,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    start_new_session=True,
+                )
+                _wait_http_ok(bridge_url, attempts=25, delay_s=0.4, timeout=1.0)
+        status["bridge_8767"] = _http_ok(bridge_url, timeout=2.0)
 
-    # 5. Browser Rome / GEM Desktop (:8774)
-    if not _http_ok("http://127.0.0.1:8774/api/health"):
-        rome = home / "zoe_gem_desktop.py"
-        if sec_py.is_file() and rome.is_file():
-            subprocess.Popen([str(sec_py), str(rome), "--port", "8774"],
-                             env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
-    status["rome_8774"] = _http_ok("http://127.0.0.1:8774/api/health", timeout=2.0)
+    # 5. Zoe & Clara Dual-Peer UI (:8768)
+    if _want("clara_8768"):
+        clara_url = "http://127.0.0.1:8768/api/status"
+        clara_ok = _http_ok(clara_url, timeout=1.5)
+        if not clara_ok and sec_zoe.is_file():
+            subprocess.Popen(
+                [str(sec_zoe), "clara", "--serve", "--port", "8768"],
+                env=env,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+            clara_ok = _wait_http_ok(clara_url, attempts=25, delay_s=0.4, timeout=1.5)
+        status["clara_8768"] = clara_ok
 
-    # 6. Native Standalone Ears + Mouth + Sign Language Desktop Window
-    launcher = home / "zoe-ears-mouth-sign"
-    native_live = _proc_running("zoe_ears_mouth_sign_app.py")
-    if not native_live and launcher.is_file():
-        subprocess.Popen([str(launcher)], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
-        native_live = True
-    status["native_ears_mouth_sign"] = native_live
+    # 6. Zoe Live Video Call (:8769)
+    if _want("video_8769"):
+        video_url = "http://127.0.0.1:8769/api/status"
+        video_ok = _http_ok(video_url, timeout=2.0)
+        if not video_ok:
+            vcall = home / "zoe-voice" / "zoe_video_call.py"
+            if voice_py.is_file() and vcall.is_file():
+                subprocess.Popen(
+                    [str(voice_py), str(vcall), "--port", "8769"],
+                    env=env,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    start_new_session=True,
+                )
+                video_ok = _wait_http_ok(video_url, attempts=25, delay_s=0.4, timeout=2.5)
+        status["video_8769"] = video_ok
+
+    # 7. Browser Rome / GEM Desktop (:8774)
+    if _want("rome_8774"):
+        if not _http_ok("http://127.0.0.1:8774/api/health"):
+            rome = home / "zoe_gem_desktop.py"
+            if sec_py.is_file() and rome.is_file():
+                subprocess.Popen(
+                    [str(sec_py), str(rome), "--port", "8774"],
+                    env=env,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    start_new_session=True,
+                )
+        status["rome_8774"] = _http_ok("http://127.0.0.1:8774/api/health", timeout=2.0)
+
+    # 8. Native Standalone Ears + Mouth + Sign Language Desktop Window (wake-word only)
+    if launch_gui:
+        launcher = home / "zoe-ears-mouth-sign"
+        native_live = _proc_running("zoe_ears_mouth_sign_app.py")
+        if not native_live and launcher.is_file():
+            subprocess.Popen(
+                [str(launcher)],
+                env=env,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+            native_live = True
+        status["native_ears_mouth_sign"] = native_live
+    else:
+        status["native_ears_mouth_sign"] = False
     return status
 
 

@@ -18,6 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 import ear_canal as ec  # noqa: E402
+import zoe_247_stack as z247  # noqa: E402
 import zoe_ears_mouth_sign_app as zems  # noqa: E402
 import zoe_wake_word as zww  # noqa: E402
 
@@ -105,7 +106,11 @@ class TestEarCanalBridge(unittest.TestCase):
         self.assertIn("EOF", dxf_txt)
 
         # Repo hygiene: zero .md files, zero private home-dir leaks, zero autoplay attrs/CDNs in HTML
-        self.assertEqual(list(ROOT.rglob("*.md")), [])
+        md_files = [
+            p for p in ROOT.rglob("*.md")
+            if ".pytest_cache" not in p.parts and ".git" not in p.parts
+        ]
+        self.assertEqual(md_files, [])
         html = (ROOT / "index.html").read_text(encoding="utf-8")
         self.assertNotRegex(html, r"(?i)<(audio|video)[^>]*\bautoplay\b")
         private_prefix = "/" + "home/" + "cowboy"
@@ -169,6 +174,7 @@ class TestWakeAndFrontierDefaults(unittest.TestCase):
                 "zoe-voice/.venv/bin/zoe-voice",
                 "zoe-voice/zoe_local_llm_server.py",
                 "zoe-voice/zoe_talk_bridge.py",
+                "zoe-voice/zoe_video_call.py",
                 "zoe_gem_desktop.py",
                 "zoe-ears-mouth-sign",
             ):
@@ -189,6 +195,8 @@ class TestWakeAndFrontierDefaults(unittest.TestCase):
                     False, True,   # :8765 down then up
                     False, True,   # :8766 down then up
                     False, True, True,  # :8767 down, poll up, final check up
+                    False, True,   # :8768 down, poll up
+                    False, True,   # :8769 down, poll up
                     False, True,   # :8774 down then up
                 ]
             )
@@ -203,11 +211,14 @@ class TestWakeAndFrontierDefaults(unittest.TestCase):
                 status = zww.activate_zoe_computer_stack()
 
             self.assertTrue(all(status.values()))
-            self.assertEqual(len(popen_calls), 6)
+            self.assertEqual(len(popen_calls), 8)
             for cmd, kwargs in popen_calls:
                 self.assertIn("env", kwargs, f"Missing env=env on Popen call: {cmd}")
                 self.assertEqual(kwargs["env"], sentinel_env)
-            self.assertTrue(any("zoe_talk_bridge.py" in " ".join(c[0]) for c in popen_calls))
+            joined_cmds = [" ".join(c[0]) for c in popen_calls]
+            self.assertTrue(any("zoe_talk_bridge.py" in c for c in joined_cmds))
+            self.assertTrue(any("clara --serve --port 8768" in c for c in joined_cmds))
+            self.assertTrue(any("zoe_video_call.py --port 8769" in c for c in joined_cmds))
 
     def test_wake_daemon_and_cli_default_gear_frontier_and_talk_timeout(self) -> None:
         with mock.patch.dict(os.environ, {}, clear=False):
@@ -332,6 +343,191 @@ class TestWakeAndFrontierDefaults(unittest.TestCase):
             ):
                 status = zww.activate_zoe_computer_stack()
             self.assertFalse(status["native_ears_mouth_sign"])
+
+
+class TestStackSupervision247(unittest.TestCase):
+    def test_activate_zoe_computer_stack_headless_never_spawns_gui(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            home = Path(td)
+            for rel in (
+                "security-tools/bin/python3",
+                "security-tools/bin/zoe",
+                "zoe-voice/.venv/bin/python",
+                "zoe-voice/.venv/bin/zoe-voice",
+                "zoe-voice/zoe_local_llm_server.py",
+                "zoe-voice/zoe_talk_bridge.py",
+                "zoe-voice/zoe_video_call.py",
+                "zoe_gem_desktop.py",
+                "zoe-ears-mouth-sign",
+            ):
+                p = home / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text("#!/bin/sh\n", encoding="utf-8")
+
+            popen_calls: list[list[str]] = []
+
+            def fake_popen(cmd, **_kwargs):
+                popen_calls.append(cmd)
+                return mock.MagicMock()
+
+            with (
+                mock.patch.object(Path, "home", return_value=home),
+                mock.patch.object(zww, "_gui_env", return_value={"PATH": "/usr/bin"}),
+                mock.patch.object(zww, "_http_ok", return_value=True),
+                mock.patch.object(zww, "_proc_running", return_value=False),
+                mock.patch.object(zww.subprocess, "Popen", side_effect=fake_popen),
+            ):
+                status = zww.activate_zoe_computer_stack(launch_gui=False)
+
+            self.assertFalse(status["native_ears_mouth_sign"])
+            self.assertEqual(popen_calls, [])
+            for key in (
+                "llm_8080",
+                "eliza_8765",
+                "voice_8766",
+                "bridge_8767",
+                "clara_8768",
+                "video_8769",
+                "rome_8774",
+            ):
+                self.assertTrue(status[key], f"Expected {key} True")
+
+    def test_clara_8768_and_video_call_8769_bounded_readiness_polling(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            home = Path(td)
+            for rel in (
+                "security-tools/bin/zoe",
+                "zoe-voice/.venv/bin/python",
+                "zoe-voice/zoe_video_call.py",
+            ):
+                p = home / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text("#!/bin/sh\n", encoding="utf-8")
+
+            polls: dict[str, int] = {"8768": 0, "8769": 0}
+            popen_calls: list[list[str]] = []
+
+            def fake_http_ok(url: str, timeout: float = 1.5) -> bool:
+                if ":8768/" in url:
+                    polls["8768"] += 1
+                    return polls["8768"] >= 4  # initial False + 2 polling False + 3rd poll True
+                if ":8769/" in url:
+                    polls["8769"] += 1
+                    return polls["8769"] >= 3  # initial False + 1 polling False + 2nd poll True
+                return True
+
+            def fake_popen(cmd, **_kwargs):
+                popen_calls.append(cmd)
+                return mock.MagicMock()
+
+            with (
+                mock.patch.object(Path, "home", return_value=home),
+                mock.patch.object(zww, "_gui_env", return_value={"PATH": "/usr/bin"}),
+                mock.patch.object(zww, "_http_ok", side_effect=fake_http_ok),
+                mock.patch.object(zww.time, "sleep") as sleep_mock,
+                mock.patch.object(zww.subprocess, "Popen", side_effect=fake_popen),
+            ):
+                status = zww.activate_zoe_computer_stack(
+                    launch_gui=False,
+                    services=("clara_8768", "video_8769"),
+                )
+
+            self.assertTrue(status["clara_8768"])
+            self.assertTrue(status["video_8769"])
+            self.assertFalse(status["native_ears_mouth_sign"])
+            self.assertEqual(polls["8768"], 4)
+            self.assertEqual(polls["8769"], 3)
+            self.assertEqual(sleep_mock.call_count, 3)
+            self.assertEqual(len(popen_calls), 2)
+            self.assertIn("clara", popen_calls[0])
+            self.assertIn("8768", popen_calls[0])
+            self.assertTrue(popen_calls[1][1].endswith("zoe_video_call.py"))
+            self.assertIn("8769", popen_calls[1])
+
+            # Bounded failure: never loops infinitely when endpoint stays down
+            with (
+                mock.patch.object(zww, "_http_ok", return_value=False),
+                mock.patch.object(zww.time, "sleep") as bounded_sleep,
+            ):
+                self.assertFalse(zww._wait_http_ok("http://127.0.0.1:8768/api/status", attempts=4, delay_s=0.1))
+            self.assertEqual(bounded_sleep.call_count, 3)
+
+    def test_247_stack_supervise_once_non_breaking_across_all_ports(self) -> None:
+        probed_urls: list[str] = []
+        activate_calls: list[dict[str, object]] = []
+
+        def fake_http_ok(url: str, timeout: float = 1.5) -> bool:
+            probed_urls.append(url)
+            # Multiple ports down at once: :8080, :8768, :8769
+            if any(p in url for p in (":8080/", ":8768/", ":8769/")):
+                return False
+            return True
+
+        def fake_activate(*, launch_gui: bool = True, services=None):
+            activate_calls.append({"launch_gui": launch_gui, "services": services})
+            return {
+                "llm_8080": True,
+                "clara_8768": True,
+                "video_8769": True,
+                "native_ears_mouth_sign": False,
+            }
+
+        with (
+            mock.patch.object(z247.zww, "_http_ok", side_effect=fake_http_ok),
+            mock.patch.object(z247.zww, "activate_zoe_computer_stack", side_effect=fake_activate),
+        ):
+            res = z247.supervise_once(timeout=2.0)
+
+        # Must probe all 7 ports without breaking on the first down port (:8080)
+        self.assertEqual(len(probed_urls), 7)
+        self.assertIn("http://127.0.0.1:8768/api/status", probed_urls)
+        self.assertIn("http://127.0.0.1:8769/api/status", probed_urls)
+        self.assertIn("http://127.0.0.1:8774/api/health", probed_urls)
+        self.assertEqual(
+            activate_calls,
+            [{"launch_gui": False, "services": ("llm_8080", "clara_8768", "video_8769")}],
+        )
+        self.assertTrue(all(res.values()))
+
+    def test_activate_zoe_computer_stack_rejects_invalid_services(self) -> None:
+        for bad in ("clara_8768", b"clara_8768", ("unknown_9999",), ("llm_8080", "bogus_1234")):
+            with self.assertRaises(ValueError, msg=f"services={bad!r}"):
+                zww.activate_zoe_computer_stack(launch_gui=False, services=bad)  # type: ignore[arg-type]
+
+    def test_wait_http_ok_clamps_negative_delay_and_bounds(self) -> None:
+        seen_timeouts: list[float] = []
+
+        def fake_http_ok(_url: str, timeout: float = 1.5) -> bool:
+            seen_timeouts.append(timeout)
+            return False
+
+        with (
+            mock.patch.object(zww, "_http_ok", side_effect=fake_http_ok),
+            mock.patch.object(zww.time, "sleep") as sleep_mock,
+        ):
+            self.assertFalse(
+                zww._wait_http_ok(
+                    "http://127.0.0.1:8768/api/status",
+                    attempts=0,
+                    delay_s=-0.5,
+                    timeout=0.0,
+                )
+            )
+        self.assertEqual(seen_timeouts, [0.05])
+        sleep_mock.assert_not_called()
+
+        with (
+            mock.patch.object(zww, "_http_ok", return_value=False),
+            mock.patch.object(zww.time, "sleep") as sleep_mock,
+        ):
+            self.assertFalse(
+                zww._wait_http_ok(
+                    "http://127.0.0.1:8768/api/status",
+                    attempts=3,
+                    delay_s=-0.5,
+                )
+            )
+        self.assertEqual(sleep_mock.call_args_list, [mock.call(0.0), mock.call(0.0)])
 
 
 if __name__ == "__main__":
