@@ -302,9 +302,11 @@ def activate_zoe_computer_stack() -> dict[str, bool]:
 
     # 6. Native Standalone Ears + Mouth + Sign Language Desktop Window
     launcher = home / "zoe-ears-mouth-sign"
-    if not _proc_running("zoe_ears_mouth_sign_app.py") and launcher.is_file():
+    native_live = _proc_running("zoe_ears_mouth_sign_app.py")
+    if not native_live and launcher.is_file():
         subprocess.Popen([str(launcher)], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
-    status["native_ears_mouth_sign"] = True
+        native_live = True
+    status["native_ears_mouth_sign"] = native_live
     return status
 
 

@@ -313,6 +313,26 @@ class TestWakeAndFrontierDefaults(unittest.TestCase):
         self.assertIn(("Zoe: ", ("zoe",)), inserted)
         self.assertIn(("Crimson ruby text\n\n", ("zoe_body",)), inserted)
 
+    def test_ear_canal_rejects_nonpositive_sample_rate_and_nonfinite_samples(self) -> None:
+        for bad_sr in (0, -16000, False):
+            with self.assertRaises(ValueError, msg=f"sample_rate={bad_sr!r}"):
+                ec.ear_canal_transduce(samples=[0.1, -0.1], sample_rate=bad_sr)
+        for bad_sample in (float("nan"), float("inf"), float("-inf")):
+            with self.assertRaises(ValueError, msg=f"sample={bad_sample!r}"):
+                ec.ear_canal_transduce(samples=[0.0, bad_sample], sample_rate=16000)
+
+    def test_activate_zoe_computer_stack_reports_false_when_gui_missing(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            home = Path(td)
+            with (
+                mock.patch.object(Path, "home", return_value=home),
+                mock.patch.object(zww, "_gui_env", return_value={"PATH": "/usr/bin"}),
+                mock.patch.object(zww, "_http_ok", return_value=True),
+                mock.patch.object(zww, "_proc_running", return_value=False),
+            ):
+                status = zww.activate_zoe_computer_stack()
+            self.assertFalse(status["native_ears_mouth_sign"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -100,6 +100,17 @@ def _goertzel_magnitude(samples: list[float], sample_rate: int, target_hz: float
     return math.sqrt(max(0.0, power)) / (0.25 * n)
 
 
+def _req_finite_float(val: Any, name: str, default: float = 0.0) -> float:
+    if val is None:
+        return default
+    if isinstance(val, bool) or not isinstance(val, (int, float)):
+        raise ValueError(f"{name} must be a finite number")
+    out = float(val)
+    if not math.isfinite(out):
+        raise ValueError(f"{name} must be a finite number")
+    return out
+
+
 def acoustic_tonotopic_bank(
     samples: list[float],
     sample_rate: int = 16000,
@@ -110,6 +121,8 @@ def acoustic_tonotopic_bank(
     V8 rumbles resolve cleanly; 25 ms for 260-7600 Hz so speech formants have smooth
     overlapping cochlear bandwidth with zero inter-band blind spots).
     """
+    if isinstance(sample_rate, bool) or not isinstance(sample_rate, int) or sample_rate <= 0:
+        raise ValueError(f"sample_rate must be a positive integer, got {sample_rate!r}")
     if not samples:
         zeros = [0.0] * len(TONOTOPIC_HZ)
         return {
@@ -124,7 +137,16 @@ def acoustic_tonotopic_bank(
             "kloster_a_tau": 0,
         }
 
-    win = samples[: min(len(samples), sample_rate)]
+    clean_samples: list[float] = []
+    for idx, x in enumerate(samples):
+        if isinstance(x, bool) or not isinstance(x, (int, float)):
+            raise ValueError(f"samples[{idx}] must be a finite number")
+        fx = float(x)
+        if not math.isfinite(fx):
+            raise ValueError(f"samples[{idx}] must be a finite number")
+        clean_samples.append(fx)
+
+    win = clean_samples[: min(len(clean_samples), sample_rate)]
     rms = math.sqrt(sum(x * x for x in win) / len(win))
 
     # Build multi-resolution cochlear frames (low bands: 80 ms frames; mid/high bands: 25 ms frames)
@@ -202,19 +224,19 @@ def coordinate_hand_eye_vision_mouth(
     ms = mouth_state or {}
     ac = acoustic or {}
 
-    hand_vel = max(0.0, min(1.0, float(hs.get("velocity", 0.0))))
-    hand_height = max(0.0, min(1.0, float(hs.get("spatial_height", 0.5))))
-    two_hand_sym = max(0.0, min(1.0, float(hs.get("symmetry", 0.0))))
+    hand_vel = max(0.0, min(1.0, _req_finite_float(hs.get("velocity"), "hand_sign.velocity", 0.0)))
+    hand_height = max(0.0, min(1.0, _req_finite_float(hs.get("spatial_height"), "hand_sign.spatial_height", 0.5)))
+    two_hand_sym = max(0.0, min(1.0, _req_finite_float(hs.get("symmetry"), "hand_sign.symmetry", 0.0)))
     sign_gloss = str(hs.get("gloss", "")).strip().upper()
 
-    gaze_lock = max(0.0, min(1.0, float(ev.get("gaze_lock", 0.7))))
-    eyebrow_raise = max(0.0, min(1.0, float(ev.get("eyebrow_raise", 0.2))))
-    scene_salience = max(0.0, min(1.0, float(ev.get("scene_salience", 0.5))))
+    gaze_lock = max(0.0, min(1.0, _req_finite_float(ev.get("gaze_lock"), "eye_vision.gaze_lock", 0.7)))
+    eyebrow_raise = max(0.0, min(1.0, _req_finite_float(ev.get("eyebrow_raise"), "eye_vision.eyebrow_raise", 0.2)))
+    scene_salience = max(0.0, min(1.0, _req_finite_float(ev.get("scene_salience"), "eye_vision.scene_salience", 0.5)))
 
     # If mouth viseme isn't explicitly given, predict coordinated mouth kinematics from audio + sign!
     if "jaw_open" in ms or "lip_round" in ms:
-        jaw_open = max(0.0, min(1.0, float(ms.get("jaw_open", 0.2))))
-        lip_round = max(0.0, min(1.0, float(ms.get("lip_round", 0.2))))
+        jaw_open = max(0.0, min(1.0, _req_finite_float(ms.get("jaw_open"), "mouth_state.jaw_open", 0.2)))
+        lip_round = max(0.0, min(1.0, _req_finite_float(ms.get("lip_round"), "mouth_state.lip_round", 0.2)))
     else:
         rms = float(ac.get("rms", 0.0))
         low_r = float(ac.get("low_band_ratio", 0.0))

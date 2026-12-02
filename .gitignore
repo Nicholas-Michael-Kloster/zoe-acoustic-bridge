@@ -4,6 +4,8 @@ __pycache__/
 .pytest_cache/
 .unittest_cache/
 *.egg-info/
+dist/
+build/
 .venv/
 venv/
 *.tmp
