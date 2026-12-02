@@ -166,16 +166,71 @@ def play_chime(rising: bool = True) -> None:
 
 def _gui_env() -> dict[str, str]:
     env = dict(os.environ)
+    home = Path.home()
     uid = os.getuid()
-    rt = env.get("XDG_RUNTIME_DIR") or f"/run/user/{uid}"
+    rt = env.get("XDG_RUNTIME_DIR", "").strip() or f"/run/user/{uid}"
     env["XDG_RUNTIME_DIR"] = rt
-    env.setdefault("DBUS_SESSION_BUS_ADDRESS", f"unix:path={rt}/bus")
-    env.setdefault("WAYLAND_DISPLAY", "wayland-0")
-    env.setdefault("DISPLAY", ":0")
-    if not env.get("XAUTHORITY"):
-        auths = sorted(Path(rt).glob(".mutter-Xwaylandauth.*"), key=lambda p: p.stat().st_mtime, reverse=True)
-        if auths:
-            env["XAUTHORITY"] = str(auths[0])
+    rt_path = Path(rt)
+
+    if not env.get("DBUS_SESSION_BUS_ADDRESS", "").strip():
+        env["DBUS_SESSION_BUS_ADDRESS"] = f"unix:path={rt}/bus"
+
+    if not env.get("WAYLAND_DISPLAY", "").strip():
+        if (rt_path / "wayland-0").exists():
+            env["WAYLAND_DISPLAY"] = "wayland-0"
+        elif rt_path.is_dir():
+            wl_cands = sorted(
+                p.name for p in rt_path.glob("wayland-*") if not p.name.endswith(".lock")
+            )
+            env["WAYLAND_DISPLAY"] = wl_cands[0] if wl_cands else "wayland-0"
+        else:
+            env["WAYLAND_DISPLAY"] = "wayland-0"
+
+    if not env.get("DISPLAY", "").strip():
+        x11_dir = Path("/tmp/.X11-unix")
+        if (x11_dir / "X0").exists():
+            env["DISPLAY"] = ":0"
+        elif x11_dir.is_dir():
+            x_cands = sorted(p.name for p in x11_dir.glob("X*") if p.name[1:].isdigit())
+            env["DISPLAY"] = f":{x_cands[0][1:]}" if x_cands else ":0"
+        else:
+            env["DISPLAY"] = ":0"
+
+    if not env.get("XAUTHORITY", "").strip():
+        if rt_path.is_dir():
+            auths = sorted(
+                rt_path.glob(".mutter-Xwaylandauth.*"),
+                key=lambda p: p.stat().st_mtime,
+                reverse=True,
+            )
+            if auths:
+                env["XAUTHORITY"] = str(auths[0])
+        if not env.get("XAUTHORITY", "").strip() and (home / ".Xauthority").is_file():
+            env["XAUTHORITY"] = str(home / ".Xauthority")
+
+    extra_dirs = [
+        home / ".local" / "bin",
+        home / "bin",
+        home / "security-tools" / "bin",
+    ]
+    nvm_node_dir = home / ".nvm" / "versions" / "node"
+    if nvm_node_dir.is_dir():
+        nvm_bins = sorted(
+            (p / "bin" for p in nvm_node_dir.iterdir() if (p / "bin").is_dir()),
+            key=lambda p: p.stat().st_mtime,
+            reverse=True,
+        )
+        if nvm_bins:
+            extra_dirs.append(nvm_bins[0])
+    prefix_dirs = [str(d) for d in extra_dirs if d.is_dir()]
+    existing_path = [p for p in env.get("PATH", "").split(os.pathsep) if p]
+    merged_path: list[str] = []
+    seen: set[str] = set()
+    for entry in [*prefix_dirs, *existing_path]:
+        if entry not in seen:
+            seen.add(entry)
+            merged_path.append(entry)
+    env["PATH"] = os.pathsep.join(merged_path)
     return env
 
 
@@ -208,21 +263,21 @@ def activate_zoe_computer_stack() -> dict[str, bool]:
         srv = home / "zoe-voice" / "zoe_local_llm_server.py"
         if sec_py.is_file() and srv.is_file():
             subprocess.Popen([str(sec_py), str(srv), "--host", "127.0.0.1", "--port", "8080"],
-                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+                             env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
     status["llm_8080"] = _http_ok("http://127.0.0.1:8080/v1/models", timeout=2.0)
 
     # 2. Zoe-ELIZA x GEM Gear 2 (:8765)
     if not _http_ok("http://127.0.0.1:8765/api/status"):
         if sec_zoe.is_file():
             subprocess.Popen([str(sec_zoe), "eliza", "serve", "--host", "127.0.0.1", "--port", "8765", "--no-open"],
-                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+                             env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
     status["eliza_8765"] = _http_ok("http://127.0.0.1:8765/api/status", timeout=2.0)
 
     # 3. Zoe-Voice Kokoro Studio (:8766)
     if not _http_ok("http://127.0.0.1:8766/api/status"):
         if voice_cli.is_file():
             subprocess.Popen([str(voice_cli), "studio", "--host", "127.0.0.1", "--port", "8766", "--no-browser"],
-                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+                             env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
     status["voice_8766"] = _http_ok("http://127.0.0.1:8766/api/status", timeout=2.0)
 
     # 4. Talk with Zoe Whisper Bridge (:8767)
@@ -230,7 +285,7 @@ def activate_zoe_computer_stack() -> dict[str, bool]:
         bridge = home / "zoe-voice" / "zoe_talk_bridge.py"
         if voice_py.is_file() and bridge.is_file():
             subprocess.Popen([str(voice_py), str(bridge), "--host", "127.0.0.1", "--port", "8767", "--whisper", "base.en"],
-                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+                             env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
             for _ in range(25):
                 if _http_ok("http://127.0.0.1:8767/api/status", timeout=1.0):
                     break
@@ -242,7 +297,7 @@ def activate_zoe_computer_stack() -> dict[str, bool]:
         rome = home / "zoe_gem_desktop.py"
         if sec_py.is_file() and rome.is_file():
             subprocess.Popen([str(sec_py), str(rome), "--port", "8774"],
-                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+                             env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
     status["rome_8774"] = _http_ok("http://127.0.0.1:8774/api/health", timeout=2.0)
 
     # 6. Native Standalone Ears + Mouth + Sign Language Desktop Window
@@ -254,7 +309,12 @@ def activate_zoe_computer_stack() -> dict[str, bool]:
 
 
 class ZoeWakeDaemon:
-    def __init__(self, voice: str = "zoe", gear: str = "gear2", idle_sleep_sec: float = 180.0) -> None:
+    def __init__(
+        self,
+        voice: str = "zoe",
+        gear: str = os.environ.get("ZOE_DEFAULT_GEAR", "frontier"),
+        idle_sleep_sec: float = 180.0,
+    ) -> None:
         self.voice = voice
         self.gear = gear
         self.idle_sleep_sec = idle_sleep_sec
@@ -334,7 +394,7 @@ class ZoeWakeDaemon:
             resp = _http_json(
                 f"{BRIDGE_URL}/api/talk",
                 {"text": user_text, "voice": self.voice, "gear": self.gear},
-                timeout=90.0,
+                timeout=float(os.environ.get("ZOE_TALK_HTTP_TIMEOUT_S", "200.0")),
             )
             reply = str(resp.get("reply", "")).strip() or "I am here and listening, Nick!"
             audio_url = resp.get("audio_url")
@@ -462,7 +522,7 @@ class ZoeWakeDaemon:
 def main() -> int:
     ap = argparse.ArgumentParser(description="Zoe Always-On 0-Token Wake-Word ('Hi Zoe, it's Nick') Daemon")
     ap.add_argument("--voice", default="zoe")
-    ap.add_argument("--gear", default="gear2")
+    ap.add_argument("--gear", default=os.environ.get("ZOE_DEFAULT_GEAR", "frontier"))
     ap.add_argument("--idle-sleep-sec", type=float, default=180.0)
     args = ap.parse_args()
 

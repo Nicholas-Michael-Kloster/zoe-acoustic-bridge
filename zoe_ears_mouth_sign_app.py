@@ -51,6 +51,10 @@ CYAN = "#38bdf8"
 EMERALD = "#34d399"
 VIOLET = "#c084fc"
 ROSE = "#f43f5e"
+CRIMSON_RUBY = "#ff3b5c"
+CRIMSON_RUBY_TEXT = "#ff5c77"
+OCEAN_TEAL = "#18b8bf"
+OCEAN_TEAL_TEXT = "#22c4cc"
 INK = "#eef4ff"
 MUTED = "#9eb3d1"
 
@@ -300,10 +304,14 @@ class ZoeEarsMouthSignApp:
             font=("DejaVu Sans", 10), relief=tk.FLAT, padx=10, pady=10, state=tk.DISABLED,
         )
         self.chat_log.pack(fill=tk.BOTH, expand=True, padx=12, pady=(0, 8))
-        self.chat_log.tag_config("user", foreground=CYAN, font=("DejaVu Sans", 10, "bold"))
+        self.chat_log.tag_config("user", foreground=OCEAN_TEAL, font=("DejaVu Sans", 10, "bold"))
+        self.chat_log.tag_config("user_body", foreground=OCEAN_TEAL_TEXT, font=("DejaVu Sans", 10))
         self.chat_log.tag_config("sign", foreground=VIOLET, font=("DejaVu Sans Mono", 9, "bold"))
-        self.chat_log.tag_config("zoe", foreground=EMERALD, font=("DejaVu Sans", 10, "bold"))
+        self.chat_log.tag_config("sign_body", foreground=OCEAN_TEAL_TEXT, font=("DejaVu Sans", 10))
+        self.chat_log.tag_config("zoe", foreground=CRIMSON_RUBY, font=("DejaVu Sans", 10, "bold"))
+        self.chat_log.tag_config("zoe_body", foreground=CRIMSON_RUBY_TEXT, font=("DejaVu Sans", 10))
         self.chat_log.tag_config("meta", foreground=MUTED, font=("DejaVu Sans Mono", 8))
+        self.chat_log.tag_config("meta_body", foreground=MUTED, font=("DejaVu Sans", 9))
 
         # Big Microphone Record/Stop Toggle Button
         mic_row = tk.Frame(right, bg=PANEL)
@@ -320,7 +328,7 @@ class ZoeEarsMouthSignApp:
         in_row = tk.Frame(right, bg=PANEL)
         in_row.pack(fill=tk.X, padx=12, pady=(0, 10))
         self.txt_entry = tk.Entry(
-            in_row, bg=PANEL2, fg=INK, insertbackground=GOLD,
+            in_row, bg=PANEL2, fg=OCEAN_TEAL_TEXT, insertbackground=OCEAN_TEAL,
             font=("DejaVu Sans", 10), relief=tk.FLAT,
         )
         self.txt_entry.pack(side=tk.LEFT, fill=tk.X, expand=True, ipady=7, padx=(0, 8))
@@ -350,7 +358,11 @@ class ZoeEarsMouthSignApp:
         def _do() -> None:
             self.chat_log.configure(state=tk.NORMAL)
             self.chat_log.insert(tk.END, f"{speaker}: ", tag)
-            self.chat_log.insert(tk.END, f"{text}\n\n")
+            body_tag = f"{tag}_body" if tag in ("user", "zoe", "sign", "meta") else ""
+            if body_tag:
+                self.chat_log.insert(tk.END, f"{text}\n\n", body_tag)
+            else:
+                self.chat_log.insert(tk.END, f"{text}\n\n")
             self.chat_log.see(tk.END)
             self.chat_log.configure(state=tk.DISABLED)
         self.root.after(0, _do)
@@ -550,7 +562,7 @@ class ZoeEarsMouthSignApp:
                 resp = _http_json(
                     f"{BRIDGE_URL}/api/talk",
                     {"text": text, "voice": self.voice_var.get(), "gear": self.gear_var.get()},
-                    timeout=90.0,
+                    timeout=float(os.environ.get("ZOE_TALK_HTTP_TIMEOUT_S", "200.0")),
                 )
                 reply = str(resp.get("reply", "")).strip() or "I heard you!"
                 mode = resp.get("mode", "local")

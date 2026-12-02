@@ -3,16 +3,22 @@
 
 from __future__ import annotations
 
+import argparse
 import json
+import os
 from pathlib import Path
 import struct
 import sys
+import tempfile
+from types import SimpleNamespace
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 import ear_canal as ec  # noqa: E402
+import zoe_ears_mouth_sign_app as zems  # noqa: E402
 import zoe_wake_word as zww  # noqa: E402
 
 
@@ -105,6 +111,207 @@ class TestEarCanalBridge(unittest.TestCase):
         private_prefix = "/" + "home/" + "cowboy"
         self.assertNotIn(private_prefix, html)
         self.assertNotRegex(html, r"<(script|link)[^>]+https?://")
+
+
+class TestWakeAndFrontierDefaults(unittest.TestCase):
+    def test_gui_env_handles_empty_vars_and_prepends_user_path(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            home = base / "home"
+            rt = base / "run_user"
+            home.mkdir()
+            rt.mkdir()
+            (rt / "bus").write_text("", encoding="utf-8")
+            (rt / "wayland-0").write_text("", encoding="utf-8")
+
+            old_auth = rt / ".mutter-Xwaylandauth.OLD"
+            new_auth = rt / ".mutter-Xwaylandauth.NEW"
+            old_auth.write_text("old", encoding="utf-8")
+            new_auth.write_text("new", encoding="utf-8")
+            os.utime(old_auth, (1000, 1000))
+            os.utime(new_auth, (2000, 2000))
+
+            local_bin = home / ".local" / "bin"
+            user_bin = home / "bin"
+            sec_bin = home / "security-tools" / "bin"
+            nvm_bin = home / ".nvm" / "versions" / "node" / "v24.16.0" / "bin"
+            for d in (local_bin, user_bin, sec_bin, nvm_bin):
+                d.mkdir(parents=True)
+
+            fake_env = {
+                "HOME": str(home),
+                "XDG_RUNTIME_DIR": str(rt),
+                "DBUS_SESSION_BUS_ADDRESS": "",
+                "WAYLAND_DISPLAY": "",
+                "DISPLAY": "",
+                "XAUTHORITY": "",
+                "PATH": f"{user_bin}:/usr/bin",
+            }
+            with mock.patch.dict(os.environ, fake_env, clear=True), mock.patch.object(Path, "home", return_value=home):
+                env = zww._gui_env()
+
+            self.assertEqual(env["XDG_RUNTIME_DIR"], str(rt))
+            self.assertEqual(env["DBUS_SESSION_BUS_ADDRESS"], f"unix:path={rt}/bus")
+            self.assertEqual(env["WAYLAND_DISPLAY"], "wayland-0")
+            self.assertTrue(env["DISPLAY"].startswith(":"))
+            self.assertEqual(env["XAUTHORITY"], str(new_auth))
+            parts = env["PATH"].split(os.pathsep)
+            self.assertEqual(parts[:4], [str(local_bin), str(user_bin), str(sec_bin), str(nvm_bin)])
+            self.assertEqual(parts.count(str(user_bin)), 1)
+
+    def test_activate_zoe_computer_stack_propagates_env_to_all_subprocesses(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            home = Path(td)
+            for rel in (
+                "security-tools/bin/python3",
+                "security-tools/bin/zoe",
+                "zoe-voice/.venv/bin/python",
+                "zoe-voice/.venv/bin/zoe-voice",
+                "zoe-voice/zoe_local_llm_server.py",
+                "zoe-voice/zoe_talk_bridge.py",
+                "zoe_gem_desktop.py",
+                "zoe-ears-mouth-sign",
+            ):
+                p = home / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text("#!/bin/sh\n", encoding="utf-8")
+
+            sentinel_env = {"DISPLAY": ":0", "WAYLAND_DISPLAY": "wayland-0", "PATH": "/tmp/custom:/usr/bin"}
+            popen_calls: list[tuple[list[str], dict]] = []
+
+            def fake_popen(cmd, **kwargs):
+                popen_calls.append((cmd, kwargs))
+                return mock.MagicMock()
+
+            http_results = iter(
+                [
+                    False, True,   # :8080 down then up
+                    False, True,   # :8765 down then up
+                    False, True,   # :8766 down then up
+                    False, True, True,  # :8767 down, poll up, final check up
+                    False, True,   # :8774 down then up
+                ]
+            )
+
+            with (
+                mock.patch.object(Path, "home", return_value=home),
+                mock.patch.object(zww, "_gui_env", return_value=sentinel_env),
+                mock.patch.object(zww, "_http_ok", side_effect=lambda *a, **kw: next(http_results)),
+                mock.patch.object(zww, "_proc_running", return_value=False),
+                mock.patch.object(zww.subprocess, "Popen", side_effect=fake_popen),
+            ):
+                status = zww.activate_zoe_computer_stack()
+
+            self.assertTrue(all(status.values()))
+            self.assertEqual(len(popen_calls), 6)
+            for cmd, kwargs in popen_calls:
+                self.assertIn("env", kwargs, f"Missing env=env on Popen call: {cmd}")
+                self.assertEqual(kwargs["env"], sentinel_env)
+            self.assertTrue(any("zoe_talk_bridge.py" in " ".join(c[0]) for c in popen_calls))
+
+    def test_wake_daemon_and_cli_default_gear_frontier_and_talk_timeout(self) -> None:
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("ZOE_DEFAULT_GEAR", None)
+            daemon = zww.ZoeWakeDaemon()
+            self.assertEqual(daemon.gear, "frontier")
+
+            captured_argv: dict[str, str] = {}
+
+            def capture_daemon(*, voice: str, gear: str, idle_sleep_sec: float):
+                captured_argv["voice"] = voice
+                captured_argv["gear"] = gear
+                d = mock.MagicMock()
+                d.running = False
+                return d
+
+            with (
+                mock.patch.object(sys, "argv", ["zoe_wake_word.py"]),
+                mock.patch.object(zww, "ZoeWakeDaemon", side_effect=capture_daemon),
+                mock.patch.object(zww.signal, "signal"),
+            ):
+                rc = zww.main()
+            self.assertEqual(rc, 0)
+            self.assertEqual(captured_argv["gear"], "frontier")
+
+            # Verify >=200s HTTP timeout on POST /api/talk in zoe_wake_word.py
+            talk_timeouts: list[float] = []
+
+            def fake_http_json(url: str, payload=None, timeout: float = 60.0):
+                talk_timeouts.append(timeout)
+                return {"reply": "ok", "audio_url": None}
+
+            with (
+                mock.patch.object(zww, "_http_json", side_effect=fake_http_json),
+                mock.patch.object(zww, "_close_mic_stream", create=True),
+                mock.patch.object(daemon, "_close_mic_stream"),
+                mock.patch.object(daemon, "_write_state"),
+                mock.patch.object(zww.time, "sleep"),
+            ):
+                daemon._speak_turn("check status")
+            self.assertTrue(talk_timeouts and talk_timeouts[0] >= 200.0)
+
+    def test_ears_mouth_sign_app_talk_timeout_at_least_200s(self) -> None:
+        timeouts: list[float] = []
+
+        def fake_http_json(url: str, payload=None, timeout: float = 45.0):
+            timeouts.append(timeout)
+            return {"reply": "ok", "mode": "frontier", "gear_used": "frontier", "audio_url": None}
+
+        class _ImmediateThread:
+            def __init__(self, target, daemon=True):
+                self._target = target
+
+            def start(self) -> None:
+                self._target()
+
+        fake_app = SimpleNamespace(
+            voice_var=SimpleNamespace(get=lambda: "zoe"),
+            gear_var=SimpleNamespace(get=lambda: "frontier"),
+            tmp_dir=Path(tempfile.gettempdir()),
+            active_gloss="NONE",
+            hand_vel=SimpleNamespace(get=lambda: 0.2),
+            brow_raise=SimpleNamespace(get=lambda: 0.3),
+            gaze_lock=SimpleNamespace(get=lambda: 0.9),
+            _append_log=lambda *a, **kw: None,
+            _reset_mic_btn=lambda: None,
+            root=SimpleNamespace(after=lambda *a, **kw: None),
+        )
+        with (
+            mock.patch.object(zems, "_http_json", side_effect=fake_http_json),
+            mock.patch.object(zems.threading, "Thread", _ImmediateThread),
+        ):
+            zems.ZoeEarsMouthSignApp._ask_zoe_and_speak(fake_app, "test command")
+
+        self.assertTrue(timeouts and timeouts[0] >= 200.0)
+
+    def test_ears_mouth_sign_app_ruby_and_teal_speaker_palette(self) -> None:
+        self.assertEqual(zems.CRIMSON_RUBY, "#ff3b5c")
+        self.assertEqual(zems.CRIMSON_RUBY_TEXT, "#ff5c77")
+        self.assertEqual(zems.OCEAN_TEAL, "#18b8bf")
+        self.assertEqual(zems.OCEAN_TEAL_TEXT, "#22c4cc")
+
+        inserted: list[tuple[str, tuple[str, ...]]] = []
+
+        class _FakeChatLog:
+            def configure(self, **_kw) -> None:
+                pass
+
+            def insert(self, _idx: str, text: str, *tags: str) -> None:
+                inserted.append((text, tags))
+
+            def see(self, _idx: str) -> None:
+                pass
+
+        fake_app = SimpleNamespace(
+            chat_log=_FakeChatLog(),
+            root=SimpleNamespace(after=lambda _delay, fn: fn()),
+        )
+        zems.ZoeEarsMouthSignApp._append_log(fake_app, "You", "Ocean teal text", "user")
+        zems.ZoeEarsMouthSignApp._append_log(fake_app, "Zoe", "Crimson ruby text", "zoe")
+        self.assertIn(("You: ", ("user",)), inserted)
+        self.assertIn(("Ocean teal text\n\n", ("user_body",)), inserted)
+        self.assertIn(("Zoe: ", ("zoe",)), inserted)
+        self.assertIn(("Crimson ruby text\n\n", ("zoe_body",)), inserted)
 
 
 if __name__ == "__main__":
