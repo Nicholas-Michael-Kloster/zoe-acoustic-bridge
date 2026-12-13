@@ -1,3 +1,5 @@
+> **Consolidated Repository Notice:** `zoe-acoustic-bridge` is now maintained inside [**Zoe**](https://github.com/Nicholas-Michael-Kloster/Zoe/tree/main/companions/zoe-acoustic-bridge).
+
 # zoe-acoustic-bridge
 
 ![](https://komarev.com/ghpvc/?username=Ablation-Tool&color=grey)
